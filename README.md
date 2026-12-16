@@ -11,13 +11,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aishiqi/MacRightClick/releases/latest/download/MacRightClick-1.0.0.dmg"><strong>Download for Mac</strong></a>
+  <a href="https://github.com/aishiqi/MacRightClick/releases/latest/download/MacRightClick-1.0.1.dmg"><strong>Download for Mac</strong></a>
   ·
   <a href="https://aishiqi.github.io/MacRightClick/">Website</a>
 </p>
 
 <p align="center">
-  Version 1.0.0 · macOS 14 or later · Developer ID notarized
+  Version 1.0.1 · macOS 14 or later · Developer ID notarized
 </p>
 
 <p align="center">

@@ -15,7 +15,7 @@ fetch("https://api.github.com/repos/aishiqi/MacRightClick/releases/latest")
         button.href = asset.browser_download_url;
       });
     }
-    const version = (release.tag_name || "").replace(/^v/, "") || "1.0.0";
+    const version = (release.tag_name || "").replace(/^v/, "") || "1.0.1";
     meta.textContent = `Version ${version} · Drag to Applications`;
   })
   .catch(() => {});

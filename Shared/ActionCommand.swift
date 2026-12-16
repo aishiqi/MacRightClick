@@ -16,7 +16,6 @@ struct ActionCommand: Equatable {
     var paths: [String]
 
     static let scheme = "macrightclick"
-    static let notificationName = Notification.Name("com.macrightclick.action")
 
     func url() -> URL? {
         var components = URLComponents()

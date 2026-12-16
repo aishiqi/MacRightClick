@@ -50,10 +50,17 @@ enum ExtensionStatus {
             return applicationsURL
         }
 
+        // Copy next to the destination first, so a failed copy leaves the
+        // installed app untouched.
+        let staged = applicationsURL.deletingLastPathComponent()
+            .appendingPathComponent(".MacRightClick-\(UUID().uuidString).app")
+        defer { try? fm.removeItem(at: staged) }
+        try fm.copyItem(at: runningApp, to: staged)
         if fm.fileExists(atPath: applicationsURL.path) {
-            try fm.removeItem(at: applicationsURL)
+            _ = try fm.replaceItemAt(applicationsURL, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: applicationsURL)
         }
-        try fm.copyItem(at: runningApp, to: applicationsURL)
         registerWithLaunchServices(applicationsURL)
         return applicationsURL
     }
@@ -73,8 +80,35 @@ enum ExtensionStatus {
         }
     }
 
-    static func installRegisterAndEnable() throws {
-        let installed = try installToApplications()
+    /// Version of the copy in /Applications when it is newer than this one.
+    static func newerInstalledVersion() -> String? {
+        guard let running = version(of: Bundle.main.bundleURL),
+              let installed = version(of: applicationsURL),
+              isVersion(installed, newerThan: running)
+        else { return nil }
+        return "\(installed.marketing) (\(installed.build))"
+    }
+
+    private static func version(of appURL: URL) -> (marketing: String, build: String)? {
+        guard let data = try? Data(contentsOf: appURL.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let marketing = plist["CFBundleShortVersionString"] as? String,
+              let build = plist["CFBundleVersion"] as? String
+        else { return nil }
+        return (marketing, build)
+    }
+
+    private static func isVersion(
+        _ lhs: (marketing: String, build: String),
+        newerThan rhs: (marketing: String, build: String)
+    ) -> Bool {
+        let marketing = lhs.marketing.compare(rhs.marketing, options: .numeric)
+        if marketing != .orderedSame { return marketing == .orderedDescending }
+        return lhs.build.compare(rhs.build, options: .numeric) == .orderedDescending
+    }
+
+    static func installRegisterAndEnable(replacingInstalled: Bool = true) throws {
+        let installed = replacingInstalled ? try installToApplications() : applicationsURL
         _ = registerExtension(in: installed)
         if state() != .enabled {
             showSystemManagementInterface()
@@ -113,16 +147,16 @@ enum ExtensionStatus {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
         process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        let output = PipeCollector()
+        process.standardOutput = output.pipe
+        process.standardError = output.pipe
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
+            output.cancel()
             return ""
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8) ?? ""
+        process.waitUntilExit()
+        return output.text()
     }
 }

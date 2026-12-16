@@ -108,28 +108,25 @@ enum ScriptRunner {
         process.currentDirectoryURL = workDir
         process.environment = env
 
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
+        let stdout = PipeCollector()
+        let stderr = PipeCollector()
+        process.standardOutput = stdout.pipe
+        process.standardError = stderr.pipe
 
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
+            stdout.cancel()
+            stderr.cancel()
             return Result(exitCode: 1, stdout: "", stderr: error.localizedDescription)
         }
+        process.waitUntilExit()
 
         return Result(
             exitCode: process.terminationStatus,
-            stdout: read(stdout),
-            stderr: read(stderr)
+            stdout: stdout.text(),
+            stderr: stderr.text()
         )
-    }
-
-    private static func read(_ pipe: Pipe) -> String {
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8) ?? ""
     }
 
     private static func environment(directory: URL, files: [String]) -> [String: String] {
@@ -156,5 +153,47 @@ enum ScriptRunner {
             env[key] = value
         }
         return env
+    }
+}
+
+/// Drains a pipe while its process is still running. Reading only after exit
+/// deadlocks as soon as the output fills the pipe buffer (about 64 KB).
+final class PipeCollector {
+    /// Output past this is drained but dropped, so a runaway script cannot
+    /// exhaust memory.
+    static let maxBytes = 1_000_000
+
+    let pipe = Pipe()
+    private let lock = NSLock()
+    private let finished = DispatchSemaphore(value: 0)
+    private var data = Data()
+
+    init() {
+        // The handler keeps `self` alive until end of file, so a background
+        // child that inherited the pipe can keep writing after we return.
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                self.finished.signal()
+                return
+            }
+            self.lock.lock()
+            self.data.append(chunk.prefix(max(0, Self.maxBytes - self.data.count)))
+            self.lock.unlock()
+        }
+    }
+
+    func cancel() {
+        pipe.fileHandleForReading.readabilityHandler = nil
+    }
+
+    /// Call once, after the process exits. The wait is bounded because a
+    /// background child can hold the pipe open indefinitely.
+    func text() -> String {
+        _ = finished.wait(timeout: .now() + 1)
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: data, as: UTF8.self)
     }
 }

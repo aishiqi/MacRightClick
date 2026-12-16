@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct OpenAppsTabView: View {
     @EnvironmentObject private var store: ConfigStore
+    @State private var installed: Set<AppItem.ID> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -14,11 +15,12 @@ struct OpenAppsTabView: View {
                 }
                 .width(ConfigTableWidth.enabled)
                 TableColumn("Name") { item in
-                    ConfigNameCell(
-                        icon: IconProvider.appIcon(for: item, size: IconProvider.rowSize),
-                        title: item.name
-                    )
-                    .opacity(AppLocator.isInstalled(item) ? 1 : 0.7)
+                    HStack(spacing: 8) {
+                        AppRowIcon(item: item, installed: installed.contains(item.id))
+                        Text(item.name)
+                            .lineLimit(1)
+                    }
+                    .opacity(installed.contains(item.id) ? 1 : 0.7)
                 }
                 TableColumn("Identifier") { item in
                     Text(item.bundleIdentifiers.first ?? item.customPath ?? "")
@@ -26,7 +28,7 @@ struct OpenAppsTabView: View {
                         .lineLimit(1)
                 }
                 TableColumn("Status") { item in
-                    if AppLocator.isInstalled(item) {
+                    if installed.contains(item.id) {
                         Text("Installed")
                             .foregroundStyle(.secondary)
                     } else {
@@ -56,6 +58,16 @@ struct OpenAppsTabView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
+        .onAppear(perform: refreshInstalled)
+        .onChange(of: store.config.apps.map(\.id)) { refreshInstalled() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshInstalled()
+        }
+    }
+
+    private func refreshInstalled() {
+        AppLocator.invalidate()
+        installed = Set(store.config.apps.filter(AppLocator.isInstalled).map(\.id))
     }
 
     private var header: some View {
@@ -85,5 +97,39 @@ struct OpenAppsTabView: View {
         // triggers “想访问其他App的数据”.
         let name = url.deletingPathExtension().lastPathComponent
         store.addApp(name: name, bundleIdentifier: nil, path: url.path)
+        if let added = store.config.apps.last {
+            IconProvider.invalidateMemory()
+            _ = IconProvider.appIcon(for: added, size: IconProvider.rowSize)
+        }
+    }
+}
+
+/// Loads a flattened bitmap so SwiftUI does not get a multi-rep workspace icon
+/// whose `size` was only adjusted in memory (those often draw blank).
+private struct AppRowIcon: View {
+    let item: AppItem
+    let installed: Bool
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 20, height: 20)
+            } else {
+                Image(systemName: "app.dashed")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+            }
+        }
+        .onAppear(perform: load)
+        .onChange(of: installed) { load() }
+    }
+
+    private func load() {
+        image = IconProvider.appIcon(for: item, size: IconProvider.rowSize)
     }
 }

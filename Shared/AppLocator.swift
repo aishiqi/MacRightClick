@@ -50,8 +50,8 @@ enum AppLocator {
         lock.unlock()
     }
 
-    /// Launch Services only. Reading another `.app` (exists checks, Info.plist,
-    /// icons) is what shows “想访问其他App的数据” on macOS 15+.
+    /// Launch Services first. Fall back to well-known Application folders by
+    /// display name so icons still resolve when a bundle id is stale.
     private static func resolve(_ item: AppItem) -> URL? {
         for bundleID in item.bundleIdentifiers {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
@@ -59,8 +59,25 @@ enum AppLocator {
             }
         }
         if let customPath = item.customPath {
-            return URL(fileURLWithPath: customPath)
+            let url = URL(fileURLWithPath: customPath)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        for name in item.searchNames + [item.name] {
+            for folder in applicationFolders {
+                let url = folder.appendingPathComponent("\(name).app")
+                if FileManager.default.fileExists(atPath: url.path) {
+                    return url
+                }
+            }
         }
         return nil
     }
+
+    private static let applicationFolders: [URL] = [
+        URL(fileURLWithPath: "/Applications", isDirectory: true),
+        URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+        URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true)
+    ]
 }

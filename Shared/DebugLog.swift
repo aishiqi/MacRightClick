@@ -3,24 +3,24 @@ import Foundation
 enum DebugLog {
     static let logURL = URL(fileURLWithPath: "/tmp/macrightclick-debug.log")
 
-    /// A marker file rather than a preference: the extension's own defaults live
-    /// in its sandbox container, and shared defaults would mean an App Group,
-    /// which macOS 15 prompts for on every access. See `SharedConfig`.
-    static let disabledMarkerURL = SharedConfig.supportDirectory
-        .appendingPathComponent("debug-logging-off")
+    /// The log starts over once it reaches this size.
+    private static let maxBytes: UInt64 = 1_000_000
 
-    /// On until someone turns it off in Setup.
-    static var isEnabled: Bool {
-        get { !FileManager.default.fileExists(atPath: disabledMarkerURL.path) }
-        set {
-            if newValue {
-                try? FileManager.default.removeItem(at: disabledMarkerURL)
-            } else {
-                try? SharedConfig.ensureSupportDirectory()
-                FileManager.default.createFile(atPath: disabledMarkerURL.path, contents: nil)
-            }
-        }
-    }
+    /// On in Debug builds. Release builds log only if this marker file exists
+    /// when the process starts. A file rather than a preference: the extension's
+    /// own defaults live in its sandbox container, and shared defaults would mean
+    /// an App Group, which macOS 15 prompts for on every access. See `SharedConfig`.
+    static let enabledMarkerURL = SharedConfig.supportDirectory
+        .appendingPathComponent("debug-logging-on")
+
+    /// Read once, so a disabled log costs no disk access while Finder waits.
+    static let isEnabled: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return FileManager.default.fileExists(atPath: enabledMarkerURL.path)
+        #endif
+    }()
 
     private static let lock = NSLock()
     private static let formatter: ISO8601DateFormatter = {
@@ -29,8 +29,9 @@ enum DebugLog {
         return formatter
     }()
 
-    static func mark(_ step: String) {
+    static func mark(_ step: @autoclosure () -> String) {
         guard isEnabled else { return }
+        let step = step()
         let time = formatter.string(from: Date())
         let thread = Thread.isMainThread ? "main" : Thread.current.name ?? "bg"
         let line = "\(time) [\(thread)] \(step)\n"
@@ -40,7 +41,9 @@ enum DebugLog {
         }
         if let handle = try? FileHandle(forWritingTo: logURL) {
             defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
+            if let size = try? handle.seekToEnd(), size >= maxBytes {
+                try? handle.truncate(atOffset: 0)
+            }
             if let data = line.data(using: .utf8) {
                 try? handle.write(contentsOf: data)
             }
@@ -58,12 +61,5 @@ enum DebugLog {
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
         mark(String(format: "END   \(step)  %.2fms", ms))
         return result
-    }
-
-    static func clear() {
-        lock.lock()
-        try? FileManager.default.removeItem(at: logURL)
-        lock.unlock()
-        mark("log cleared")
     }
 }

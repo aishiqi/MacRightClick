@@ -53,13 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL)
         )
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(handleDistributedAction(_:)),
-            name: ActionCommand.notificationName,
-            object: nil
-        )
         DispatchQueue.main.async {
+            IconProvider.prefetchAppIcons(SharedConfig.load().apps)
             if !self.launchedWithURL {
                 self.showSettings()
             }
@@ -77,17 +72,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let url = URL(string: string)
         else { return }
         ActionRunner.run(url)
-    }
-
-    @objc private func handleDistributedAction(_ notification: Notification) {
-        launchedWithURL = true
-        if let string = notification.object as? String {
-            if let url = URL(string: string), url.scheme == ActionCommand.scheme {
-                ActionRunner.run(url)
-            } else if let command = ActionCommand.from(token: string) {
-                ActionRunner.run(command)
-            }
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

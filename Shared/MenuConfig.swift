@@ -199,6 +199,8 @@ struct MenuConfig: Codable, Equatable {
     var apps: [AppItem]
     var actions: [ActionItem]
     var scripts: [ScriptItem]
+    /// Saved entries that could not be decoded. Not persisted.
+    private(set) var unreadableItemCount = 0
 
     enum CodingKeys: String, CodingKey {
         case fileTypes, apps, actions, scripts
@@ -213,11 +215,19 @@ struct MenuConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        fileTypes = try container.decode([FileTypeItem].self, forKey: .fileTypes)
-        apps = try container.decode([AppItem].self, forKey: .apps)
+        // One bad entry must not take the rest of the user's config with it.
+        let rawFileTypes = try container.decode([FailableDecodable<FileTypeItem>].self, forKey: .fileTypes)
+        let rawApps = try container.decode([FailableDecodable<AppItem>].self, forKey: .apps)
+        let rawScripts = try container.decodeIfPresent([FailableDecodable<ScriptItem>].self, forKey: .scripts) ?? []
+        fileTypes = rawFileTypes.compactMap(\.value)
+        apps = rawApps.compactMap(\.value)
+        scripts = rawScripts.compactMap(\.value)
         let rawActions = try container.decodeIfPresent([FailableDecodable<ActionItem>].self, forKey: .actions) ?? []
         actions = rawActions.compactMap(\.value)
-        scripts = try container.decodeIfPresent([ScriptItem].self, forKey: .scripts) ?? []
+        // Actions are left out: older configs legitimately hold removed kinds.
+        unreadableItemCount = rawFileTypes.count - fileTypes.count
+            + rawApps.count - apps.count
+            + rawScripts.count - scripts.count
     }
 
     static let `default` = MenuConfig(

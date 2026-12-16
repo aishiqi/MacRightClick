@@ -152,6 +152,15 @@ struct LogicTests {
         expect(bashResult.stdout.contains("readme"), "bash sees BASENAME", bashResult.stdout)
         expect(bashResult.stdout.split(separator: "\n").contains("md"), "bash sees EXT", bashResult.stdout)
 
+        let chatty = ScriptItem.custom(name: "Chatty", source: "head -c 300000 /dev/zero | tr '\\0' x; head -c 300000 /dev/zero | tr '\\0' y >&2")
+        let chattyResult = ScriptRunner.run(chatty, directory: tmp, files: [])
+        expect(chattyResult.stdout.count == 300_000 && chattyResult.stderr.count == 300_000, "large script output does not hang")
+
+        let background = ScriptItem.custom(name: "Background", source: "echo started; sleep 20 &")
+        let backgroundStart = Date()
+        let backgroundResult = ScriptRunner.run(background, directory: tmp, files: [])
+        expect(backgroundResult.stdout == "started\n" && Date().timeIntervalSince(backgroundStart) < 5, "background child does not block the script")
+
         let legacyScriptJSON = """
         {"id":"custom.script.old","name":"Legacy","kind":"python","source":"echo hi","enabled":true,"placement":"submenu","runInTerminal":true}
         """.data(using: .utf8)!
@@ -164,6 +173,18 @@ struct LogicTests {
         let decodedTab = try JSONDecoder().decode(MenuConfig.self, from: tabActionJSON)
         expect(decodedTab.actions.count == 1, "removed Open Terminal (Tab) is dropped")
         expect(decodedTab.actions.first?.kind == .openTerminal, "Open Terminal is kept")
+
+        let damagedJSON = """
+        {"fileTypes":[{"id":"file.txt","placement":"nowhere"}],"apps":[],"actions":[],"scripts":[{"id":"s1","name":"Keep","source":"echo hi","enabled":true,"placement":"submenu"},{"id":"s2"}]}
+        """.data(using: .utf8)!
+        let damaged = try JSONDecoder().decode(MenuConfig.self, from: damagedJSON)
+        expect(damaged.scripts.map(\.name) == ["Keep"], "a bad entry does not drop good scripts")
+        expect(damaged.unreadableItemCount == 2, "unreadable entries are counted")
+        SharedConfig.backUpUnreadable(damagedJSON, in: tmp)
+        SharedConfig.backUpUnreadable(damagedJSON, in: tmp)
+        SharedConfig.backUpUnreadable(oldJSON, in: tmp)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: tmp.path).filter { $0.contains("unreadable") }.sorted()
+        expect(backups == ["menuConfig.unreadable-1.json", "menuConfig.unreadable-2.json"], "unreadable configs are backed up once each", "\(backups)")
 
         let previous = SharedConfig.configData()
         var custom = MenuConfig.default
@@ -178,6 +199,10 @@ struct LogicTests {
         } else {
             try? FileManager.default.removeItem(at: SharedConfig.configURL)
         }
+        // `save` told a running extension about the test config; tell it to reload.
+        DistributedNotificationCenter.default().postNotificationName(
+            SharedConfig.configChangedNotification, object: nil, userInfo: nil, deliverImmediately: true
+        )
 
         if let cursor = config.apps.first(where: { $0.id == "app.cursor" }) {
             print("INFO  Cursor installed: \(AppLocator.isInstalled(cursor)) url=\(AppLocator.url(for: cursor)?.path ?? "nil")")
@@ -190,10 +215,27 @@ struct LogicTests {
         }
         if let textedit = config.apps.first(where: { $0.id == "app.textedit" }) {
             expect(AppLocator.isInstalled(textedit), "TextEdit is installed")
+            let icon = IconProvider.appIcon(for: textedit, size: IconProvider.rowSize)
+            expect(icon.size.width > 0 && icon.size.height > 0, "TextEdit icon has a size")
         }
 
         expect(IconProvider.fileIcon(fileName: "untitled.swift").size.width == 16, "file icon sized 16")
         expect(IconProvider.actionIcon(kind: .newFolder).size.width == 16, "action icon sized 16")
+
+        let wide = NSImage(size: NSSize(width: 40, height: 20), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+        let fitted = IconProvider.prepared(wide, size: IconProvider.menuSize, template: false)
+        if let rep = fitted.representations.first as? NSBitmapImageRep {
+            let x = rep.pixelsWide / 2
+            let edge = rep.colorAt(x: x, y: 2)?.alphaComponent ?? 1
+            let middle = rep.colorAt(x: x, y: rep.pixelsHigh / 2)?.alphaComponent ?? 0
+            expect(edge == 0 && middle == 1, "wide icon keeps its proportions", "edge=\(edge) middle=\(middle)")
+        } else {
+            expect(false, "wide icon is rasterized")
+        }
 
         try? FileManager.default.removeItem(at: tmp)
 

@@ -34,22 +34,41 @@ enum IconProvider {
     }
 
     static func appIcon(for item: AppItem, size: NSSize = menuSize) -> NSImage {
-        let key = "app:\(item.id):\(item.customPath ?? ""):\(Int(size.width)):\(menuRasterPixels)" as NSString
+        let key = cacheKey(for: item, size: size)
         if let cached = cache.object(forKey: key) { return cached }
         DebugLog.mark("IconProvider.appIcon miss \(item.name)")
 
-        // Do not call `icon(forFile:)` on another .app — that is the Sequoia
-        // “wants to access data from other apps” prompt, every time TCC resets.
-        let result: NSImage
-        if let icon = runningAppIcon(for: item) {
-            result = prepared(icon, size: size, template: false)
-        } else if AppLocator.isInstalled(item) {
-            result = prepared(NSWorkspace.shared.icon(for: .application), size: size, template: false)
-        } else {
-            result = symbol("app.dashed", size: size)
-        }
+        let source = workspaceAppIcon(for: item)
+            ?? runningAppIcon(for: item)
+            ?? diskIcon(for: item)
+            ?? (AppLocator.isInstalled(item) ? NSWorkspace.shared.icon(for: .application) : nil)
+
+        // Not cached under this app's key, so installing it later shows its icon.
+        guard let source else { return symbol("app.dashed", size: size) }
+        let result = prepared(source, size: size, template: false)
+        persistToDisk(source, for: item)
         cache.setObject(result, forKey: key)
         return result
+    }
+
+    static func prefetchAppIcons(_ items: [AppItem]) {
+        for item in items {
+            _ = appIcon(for: item, size: rowSize)
+        }
+    }
+
+    static func invalidateMemory() {
+        cache.removeAllObjects()
+    }
+
+    private static func cacheKey(for item: AppItem, size: NSSize) -> NSString {
+        "app:\(item.id):\(item.customPath ?? ""):\(Int(size.width)):v2" as NSString
+    }
+
+    /// Launch Services URL + `icon(forFile:)` is how Finder itself gets the artwork.
+    private static func workspaceAppIcon(for item: AppItem) -> NSImage? {
+        guard let url = AppLocator.url(for: item) else { return nil }
+        return NSWorkspace.shared.icon(forFile: url.path)
     }
 
     private static func runningAppIcon(for item: AppItem) -> NSImage? {
@@ -59,6 +78,39 @@ enum IconProvider {
             }
         }
         return nil
+    }
+
+    private static let iconCacheVersion = "v2"
+
+    private static var iconsDirectory: URL {
+        SharedConfig.supportDirectory.appendingPathComponent("Icons", isDirectory: true)
+    }
+
+    private static func diskIconURL(for item: AppItem) -> URL {
+        iconsDirectory.appendingPathComponent("\(item.id)-\(iconCacheVersion).png")
+    }
+
+    private static func diskIcon(for item: AppItem) -> NSImage? {
+        let url = diskIconURL(for: item)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    private static func persistToDisk(_ icon: NSImage, for item: AppItem) {
+        let url = diskIconURL(for: item)
+        if FileManager.default.fileExists(atPath: url.path) { return }
+        let png = flattened(icon, pointSize: NSSize(width: 64, height: 64), pixels: 128, template: false)
+        guard let tiff = png.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let data = rep.representation(using: .png, properties: [:])
+        else { return }
+        do {
+            try SharedConfig.ensureSupportDirectory()
+            try FileManager.default.createDirectory(at: iconsDirectory, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSLog("MacRightClick: failed to cache icon for \(item.name): \(error.localizedDescription)")
+        }
     }
 
     static func actionIcon(kind: ActionKind, size: NSSize = menuSize) -> NSImage {
@@ -83,15 +135,11 @@ enum IconProvider {
         return result
     }
 
-    /// Finder copies every `NSImage` representation over XPC. Workspace icons
-    /// include 32–1024px reps; that transfer is ~1s. Settings can keep a cheap
-    /// resized copy; Finder menu items get one 64px bitmap at 16pt.
-    /// Never force a non-square image into `size` — that stretches SF Symbols.
+    /// Always rasterize. Changing `NSImage.size` on a workspace icon leaves
+    /// Settings rows blank for apps that are not currently running.
     static func prepared(_ image: NSImage, size: NSSize, template: Bool) -> NSImage {
-        if size.width <= menuSize.width {
-            return flattened(image, pointSize: size, pixels: menuRasterPixels, template: template)
-        }
-        return scaledToFit(image, in: size, template: template)
+        let pixels = max(menuRasterPixels, Int(size.width.rounded(.up)) * 2)
+        return flattened(image, pointSize: size, pixels: pixels, template: template)
     }
 
     static func scaledToFit(_ image: NSImage, in size: NSSize, template: Bool) -> NSImage {
@@ -133,7 +181,11 @@ enum IconProvider {
         NSGraphicsContext.current?.imageInterpolation = .high
         NSColor.clear.set()
         NSRect(origin: .zero, size: pointSize).fill()
-        image.draw(in: aspectFittedRect(of: image, in: pointSize), from: .zero, operation: .sourceOver, fraction: 1)
+        // Fit, never fill: SF Symbols are often not square and would stretch.
+        let target = aspectFittedRect(of: image, in: pointSize)
+        let draw = image.copy() as? NSImage ?? image
+        draw.size = target.size
+        draw.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
 
         let out = NSImage(size: pointSize)

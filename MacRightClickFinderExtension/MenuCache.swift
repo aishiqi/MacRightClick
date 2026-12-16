@@ -37,10 +37,16 @@ final class MenuCache {
     /// check, so repeated right-clicks do not queue repeated defaults reads.
     private static let refreshInterval: TimeInterval = 2
 
+    /// How long installed-app lookups are trusted before a background re-check,
+    /// so installing or removing an app shows up without a config change.
+    private static let appScanInterval: TimeInterval = 30
+
     private let condition = NSCondition()
     private var snapshot: Snapshot?
     private var lastConfigData: Data?
     private var lastRefreshCheck: TimeInterval = 0
+    /// Only touched on `queue`.
+    private var lastAppScan: TimeInterval = 0
 
     private let queue = DispatchQueue(label: "com.macrightclick.menucache", qos: .userInitiated)
     private var configObserver: NSObjectProtocol?
@@ -110,15 +116,21 @@ final class MenuCache {
                 SharedConfig.configData()
             }
             condition.lock()
-            let unchanged = !force && snapshot != nil && data == lastConfigData
+            let now = ProcessInfo.processInfo.systemUptime
+            let rescanApps = force || now - lastAppScan >= Self.appScanInterval
+            let unchanged = !rescanApps && snapshot != nil && data == lastConfigData
             condition.unlock()
             if unchanged {
                 DebugLog.mark("MenuCache.rebuild skipped (unchanged)")
                 return
             }
 
-            if force {
+            if rescanApps {
                 AppLocator.invalidate()
+                lastAppScan = now
+            }
+            if force {
+                IconProvider.invalidateMemory()
             }
             let config = DebugLog.measure("SharedConfig.load") {
                 SharedConfig.load()
@@ -217,17 +229,16 @@ final class MenuCache {
 
     private func assemble(_ snap: Snapshot) -> NSMenu {
         DebugLog.measure("MenuCache.assemble") {
-        var tokens: [String: String] = [:]
         let menu = NSMenu(title: "")
 
         if !snap.actionMain.isEmpty || !snap.actionSub.isEmpty {
             for item in snap.actionMain {
-                menu.addItem(menuItem(item, tokens: &tokens))
+                menu.addItem(menuItem(item))
             }
             if !snap.actionSub.isEmpty {
                 let submenu = NSMenu(title: "Actions")
                 for item in snap.actionSub {
-                    submenu.addItem(menuItem(item, tokens: &tokens))
+                    submenu.addItem(menuItem(item))
                 }
                 let parent = NSMenuItem(title: "Actions", action: nil, keyEquivalent: "")
                 parent.image = snap.actionsIcon
@@ -240,7 +251,7 @@ final class MenuCache {
             if !snap.fileSubmenu.isEmpty {
                 let submenu = NSMenu(title: "New File")
                 for item in snap.fileSubmenu {
-                    submenu.addItem(menuItem(item, tokens: &tokens))
+                    submenu.addItem(menuItem(item))
                 }
                 let parent = NSMenuItem(title: "New File", action: nil, keyEquivalent: "")
                 parent.image = snap.newFileIcon
@@ -248,18 +259,18 @@ final class MenuCache {
                 menu.addItem(parent)
             }
             for item in snap.fileMain {
-                menu.addItem(menuItem(item, tokens: &tokens))
+                menu.addItem(menuItem(item))
             }
         }
 
         if !snap.appMain.isEmpty || !snap.appSub.isEmpty {
             for item in snap.appMain {
-                menu.addItem(menuItem(item, tokens: &tokens))
+                menu.addItem(menuItem(item))
             }
             if !snap.appSub.isEmpty {
                 let submenu = NSMenu(title: "Open In")
                 for item in snap.appSub {
-                    submenu.addItem(menuItem(item, tokens: &tokens))
+                    submenu.addItem(menuItem(item))
                 }
                 let parent = NSMenuItem(title: "Open In", action: nil, keyEquivalent: "")
                 parent.image = snap.openInIcon
@@ -270,12 +281,12 @@ final class MenuCache {
 
         if !snap.scriptMain.isEmpty || !snap.scriptSub.isEmpty {
             for item in snap.scriptMain {
-                menu.addItem(menuItem(item, tokens: &tokens))
+                menu.addItem(menuItem(item))
             }
             if !snap.scriptSub.isEmpty {
                 let submenu = NSMenu(title: "Scripts")
                 for item in snap.scriptSub {
-                    submenu.addItem(menuItem(item, tokens: &tokens))
+                    submenu.addItem(menuItem(item))
                 }
                 let parent = NSMenuItem(title: "Scripts", action: nil, keyEquivalent: "")
                 parent.image = snap.scriptsIcon
@@ -284,37 +295,42 @@ final class MenuCache {
             }
         }
 
-        MenuActionRegistry.merge(tokens)
         DebugLog.mark("MenuCache.assemble items=\(menu.items.count)")
         return menu
         }
     }
 
-    private func menuItem(_ item: Item, tokens: inout [String: String]) -> NSMenuItem {
+    private func menuItem(_ item: Item) -> NSMenuItem {
         // Do not set `target`. Finder displays this menu in another process;
         // a pointer target is invalid and clicks silently do nothing.
         let menuItem = NSMenuItem(title: item.title, action: #selector(MRCFinderSync.handleMenuItem(_:)), keyEquivalent: "")
         menuItem.image = item.image
-        tokens[item.title] = item.token
+        // Finder hands back a copy of the item. `tag` survives that trip;
+        // `representedObject` does not, and titles are not unique.
+        menuItem.tag = MenuActionRegistry.tag(for: item.token)
         return menuItem
     }
 }
 
 enum MenuActionRegistry {
     private static let lock = NSLock()
-    private static var titleToToken: [String: String] = [:]
+    private static var tokens: [String] = []
+    private static var tags: [String: Int] = [:]
 
-    /// Merged rather than replaced: the context menu and the toolbar menu can be
-    /// alive at the same time, and clearing would strip the other one's actions.
-    static func merge(_ tokens: [String: String]) {
-        lock.lock()
-        titleToToken.merge(tokens) { _, new in new }
-        lock.unlock()
-    }
-
-    static func token(for title: String) -> String? {
+    /// Tags are never reused: the context menu and the toolbar menu can be alive
+    /// at the same time. They start at 1 because 0 is an item without a tag.
+    static func tag(for token: String) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        return titleToToken[title]
+        if let tag = tags[token] { return tag }
+        tokens.append(token)
+        tags[token] = tokens.count
+        return tokens.count
+    }
+
+    static func token(for tag: Int) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return tokens.indices.contains(tag - 1) ? tokens[tag - 1] : nil
     }
 }

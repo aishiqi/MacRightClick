@@ -82,7 +82,7 @@ final class MRCFinderSync: FIFinderSync {
     @objc func handleMenuItem(_ sender: NSMenuItem) {
         let title = sender.title
         let context = ExtensionActionRunner.Context.current()
-        guard let token = MenuActionRegistry.token(for: title),
+        guard let token = MenuActionRegistry.token(for: sender.tag),
               let command = ActionCommand.from(token: token)
         else {
             ExtensionActionRunner.performTitleFallbackAsync(title, in: context)

@@ -99,8 +99,17 @@ struct SetupTabView: View {
     }
 
     private func activate() {
+        var replacingInstalled = true
+        if let newer = ExtensionStatus.newerInstalledVersion() {
+            let alert = NSAlert()
+            alert.messageText = "A newer version is already installed"
+            alert.informativeText = "MacRightClick \(newer) is in /Applications. Replacing it installs the older copy you are running now."
+            alert.addButton(withTitle: "Keep Newer Version")
+            alert.addButton(withTitle: "Replace")
+            replacingInstalled = alert.runModal() == .alertSecondButtonReturn
+        }
         do {
-            try ExtensionStatus.installRegisterAndEnable()
+            try ExtensionStatus.installRegisterAndEnable(replacingInstalled: replacingInstalled)
             statusMessage = ""
         } catch {
             _ = ExtensionStatus.registerExtension()

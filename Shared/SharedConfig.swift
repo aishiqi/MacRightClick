@@ -45,8 +45,14 @@ enum SharedConfig {
         let config: MenuConfig
         if let data {
             do {
-                config = try JSONDecoder().decode(MenuConfig.self, from: data).mergingNewPresets()
+                let decoded = try JSONDecoder().decode(MenuConfig.self, from: data)
+                if decoded.unreadableItemCount > 0 {
+                    backUpUnreadable(data, in: supportDirectory)
+                }
+                config = decoded.mergingNewPresets()
             } catch {
+                NSLog("MacRightClick: unreadable config: \(error)")
+                backUpUnreadable(data, in: supportDirectory)
                 config = .default
             }
         } else {
@@ -55,6 +61,28 @@ enum SharedConfig {
         cachedData = data
         cachedConfig = config
         return config
+    }
+
+    /// Keeps a copy of a config that did not fully decode, because the next save
+    /// replaces it. The app and the extension both load the same file, so an
+    /// identical backup is not written twice.
+    static func backUpUnreadable(_ data: Data, in directory: URL) {
+        let fm = FileManager.default
+        var index = 1
+        while true {
+            let url = directory.appendingPathComponent("menuConfig.unreadable-\(index).json")
+            if fm.fileExists(atPath: url.path) {
+                if (try? Data(contentsOf: url)) == data { return }
+                index += 1
+                continue
+            }
+            do {
+                try data.write(to: url, options: .withoutOverwriting)
+            } catch {
+                NSLog("MacRightClick: failed to back up config: \(error.localizedDescription)")
+            }
+            return
+        }
     }
 
     static func save(_ config: MenuConfig) {
